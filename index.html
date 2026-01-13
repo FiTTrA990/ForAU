@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Particle Morph - PIP Camera</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000; /* Latar Belakang Hitam */
+            font-family: 'Segoe UI', sans-serif;
+            color: white;
+        }
+
+        /* 1. LAYER VISUAL 3D (CANVAS FULLSCREEN) */
+        #canvas-container {
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            z-index: 1;
+        }
+
+        /* 2. UI PANEL (POJOK KIRI ATAS) */
+        #ui-layer {
+            position: fixed; top: 20px; left: 20px;
+            width: 260px; padding: 15px;
+            background: rgba(20, 20, 20, 0.8);
+            border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 12px;
+            z-index: 20;
+            pointer-events: none;
+        }
+        h1 { margin: 0 0 5px 0; font-size: 16px; color: #00ffff; letter-spacing: 1px; }
+        .instruction { font-size: 13px; color: #ccc; display: block; margin-bottom: 4px; }
+        .highlight { color: #fff; font-weight: bold; }
+        #debug-text { font-size: 12px; margin-top: 10px; color: #00ff00; font-family: monospace; }
+
+        /* 3. KAMERA KECIL (POJOK KANAN BAWAH) */
+        .camera-box {
+            position: fixed;
+            bottom: 20px; right: 20px;
+            width: 240px; /* Ukuran Lebar Kamera */
+            height: 180px; /* Ukuran Tinggi Kamera */
+            z-index: 100;
+            border-radius: 12px;
+            overflow: hidden;
+            border: 2px solid rgba(255, 255, 255, 0.3);
+            background: #000;
+            box-shadow: 0 0 20px rgba(0, 255, 255, 0.2);
+        }
+
+        .input_video {
+            width: 100%; height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* Mirror effect */
+        }
+
+        /* Loading Screen */
+        #loading {
+            position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            font-size: 20px; color: #00ffff; z-index: 200;
+            background: rgba(0,0,0,0.9); padding: 20px; border-radius: 10px; text-align: center;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="loading">Memuat Sistem...<br><span style="font-size:14px; color:white;">Izinkan Kamera</span></div>
+
+    <div id="ui-layer">
+        <h1>CONTROLS</h1>
+        <span class="instruction"><span class="highlight">👌 Cubit</span> </span>
+        <span class="instruction"><span class="highlight">✌️ Peace</span> </span>
+        <span class="instruction"><span class="highlight">🤘 Metal</span> </span>
+        <div id="debug-text">Menunggu gestur...</div>
+    </div>
+
+    <div class="camera-box">
+        <video class="input_video" playsinline></video>
+    </div>
+
+    <div id="canvas-container"></div>
+
+    <script src="https://cdn.jsdelivr.net/npm/three@0.132.2/build/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <script>
+        // --- VARIABLES ---
+        const PARTICLE_COUNT = 20000;
+        let currentMorphMode = 0.0; // 0:Sphere, 1:Text, 2:Heart
+        let targetMorphMode = 0.0;
+        let pinchValue = 0.5;
+        let targetPinchValue = 0.5;
+
+        const uiText = document.getElementById('debug-text');
+        const loadingScreen = document.getElementById('loading');
+
+        // --- 1. THREE.JS (VISUAL) ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 6;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+        // --- 2. DATA POINTS ---
+        function getSpherePositions(count) {
+            const arr = new Float32Array(count * 3);
+            for(let i=0; i<count; i++) {
+                const r = 2.2 * Math.cbrt(Math.random());
+                const theta = Math.random() * 2 * Math.PI;
+                const phi = Math.acos(2 * Math.random() - 1);
+                arr[i*3] = r * Math.sin(phi) * Math.cos(theta);
+                arr[i*3+1] = r * Math.sin(phi) * Math.sin(theta);
+                arr[i*3+2] = r * Math.cos(phi);
+            }
+            return arr;
+        }
+
+        function getHeartPositions(count) {
+            const arr = new Float32Array(count * 3);
+            for(let i=0; i<count; i++) {
+                let t = Math.random() * Math.PI * 2;
+                let x = 16 * Math.pow(Math.sin(t), 3);
+                let y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+                let z = (Math.random() - 0.5) * 4.0;
+                arr[i*3] = x * 0.18; arr[i*3+1] = y * 0.18 + 0.5; arr[i*3+2] = z * 0.18;
+            }
+            return arr;
+        }
+
+        function getTextPositions(text, count) {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            canvas.width = 500; canvas.height = 250;
+            ctx.fillStyle = 'black'; ctx.fillRect(0,0,500,250);
+            ctx.fillStyle = 'white'; ctx.font = '900 80px Arial Black';
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText(text, 250, 125);
+            
+            const data = ctx.getImageData(0,0,500,250).data;
+            let valid = [];
+            for(let y=0; y<250; y+=2) {
+                for(let x=0; x<500; x+=2) {
+                    if(data[(y*500+x)*4] > 128) {
+                        valid.push((x/500-0.5)*9, ((250-y)/250-0.5)*4.5, (Math.random()-0.5)*0.5);
+                    }
+                }
+            }
+            const arr = new Float32Array(count*3);
+            if(valid.length===0) return getSpherePositions(count);
+            for(let i=0; i<count; i++) {
+                const sIdx = (i % (valid.length/3))*3;
+                arr[i*3] = valid[sIdx] + (Math.random()-0.5)*0.1;
+                arr[i*3+1] = valid[sIdx+1] + (Math.random()-0.5)*0.1;
+                arr[i*3+2] = valid[sIdx+2];
+            }
+            return arr;
+        }
+
+        // Setup Geometry
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.BufferAttribute(getSpherePositions(PARTICLE_COUNT), 3));
+        geometry.setAttribute('aHeartPos', new THREE.BufferAttribute(getHeartPositions(PARTICLE_COUNT), 3));
+        geometry.setAttribute('aTextPos', new THREE.BufferAttribute(getTextPositions("I LOVE YOU", PARTICLE_COUNT), 3));
+        
+        const randoms = new Float32Array(PARTICLE_COUNT);
+        for(let i=0; i<PARTICLE_COUNT; i++) randoms[i] = Math.random();
+        geometry.setAttribute('aRandom', new THREE.BufferAttribute(randoms, 1));
+
+        // Setup Shader
+        const material = new THREE.ShaderMaterial({
+            uniforms: {
+                uTime: { value: 0 },
+                uPinch: { value: 0.5 },
+                uMorphMode: { value: 0.0 }
+            },
+            vertexShader: `
+                uniform float uTime;
+                uniform float uPinch;
+                uniform float uMorphMode;
+                attribute vec3 aHeartPos;
+                attribute vec3 aTextPos;
+                attribute float aRandom;
+                varying vec3 vColor;
+                mat2 rot2d(float a) { float s=sin(a), c=cos(a); return mat2(c,-s,s,c); }
+
+                void main() {
+                    vec3 spherePos = position;
+                    vec3 targetPos;
+
+                    float textMix = smoothstep(0.0, 1.0, uMorphMode);
+                    float heartMix = smoothstep(1.0, 2.0, uMorphMode);
+
+                    // Morphing Logic
+                    vec3 posStage1 = mix(spherePos, aTextPos, textMix);
+                    targetPos = mix(posStage1, aHeartPos, heartMix);
+
+                    // Animation logic
+                    float sphereInfluence = 1.0 - smoothstep(0.0, 0.5, uMorphMode);
+                    if (sphereInfluence > 0.01) {
+                        float breath = sin(uTime * 2.0 + aRandom * 6.0) * 0.1;
+                        float pinchEffect = 0.5 + uPinch * 1.5;
+                        targetPos += normalize(spherePos) * (breath + pinchEffect) * sphereInfluence;
+                        targetPos.xy *= rot2d(uTime * 0.15 * sphereInfluence);
+                    } else {
+                        targetPos.x += sin(uTime * 3.0 + aRandom*10.0) * 0.02;
+                        targetPos.y += cos(uTime * 2.5 + aRandom*10.0) * 0.02;
+                    }
+
+                    // Colors
+                    vec3 cSphere = mix(vec3(0.0,1.0,1.0), vec3(1.0,0.0,0.5), uPinch); // Cyan -> Red
+                    vec3 cText = vec3(1.0, 0.6, 0.9); // Pastel Pink
+                    vec3 cHeart = vec3(1.0, 0.0, 0.0); // Red
+
+                    vec3 cStage1 = mix(cSphere, cText, textMix);
+                    vColor = mix(cStage1, cHeart, heartMix);
+
+                    vec4 mvPos = modelViewMatrix * vec4(targetPos, 1.0);
+                    gl_Position = projectionMatrix * mvPos;
+                    float size = mix(6.0, 3.5, smoothstep(0.1, 0.9, uMorphMode));
+                    gl_PointSize = size * (1.0 / -mvPos.z);
+                }
+            `,
+            fragmentShader: `
+                varying vec3 vColor;
+                void main() {
+                    if(distance(gl_PointCoord, vec2(0.5)) > 0.5) discard;
+                    gl_FragColor = vec4(vColor, 1.0);
+                }
+            `,
+            transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
+        });
+
+        const particles = new THREE.Points(geometry, material);
+        scene.add(particles);
+        loadingScreen.style.display = 'none';
+
+        // --- 3. MEDIAPIPE ---
+        const videoEl = document.getElementsByClassName('input_video')[0];
+
+        function isFingerUp(lm, tip, pip) { return lm[tip].y < lm[pip].y; }
+
+        function onResults(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const lm = results.multiHandLandmarks[0];
+                const indexUp = isFingerUp(lm, 8, 6);
+                const middleUp = isFingerUp(lm, 12, 10);
+                const ringUp = isFingerUp(lm, 16, 14);
+                const pinkyUp = isFingerUp(lm, 20, 18);
+
+                if (indexUp && middleUp && !ringUp && !pinkyUp) {
+                    uiText.innerText = "Mode: I LOVE YOU";
+                    targetMorphMode = 1.0;
+                } else if (indexUp && !middleUp && !ringUp && pinkyUp) {
+                    uiText.innerText = "Mode: HEART";
+                    targetMorphMode = 2.0;
+                } else {
+                    uiText.innerText = "Mode: CONTROL SPHERE";
+                    targetMorphMode = 0.0;
+                    const dist = Math.sqrt(Math.pow(lm[4].x - lm[8].x, 2) + Math.pow(lm[4].y - lm[8].y, 2));
+                    targetPinchValue = Math.max(0, Math.min(1, (dist - 0.03) * 7.0));
+                }
+                uiText.style.color = '#00ff00';
+            } else {
+                uiText.innerText = "Tidak ada tangan...";
+                uiText.style.color = 'orange';
+                targetMorphMode = 0.0;
+                targetPinchValue = 0.3;
+            }
+        }
+
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+        hands.onResults(onResults);
+
+        const cameraFeed = new Camera(videoEl, {
+            onFrame: async () => { await hands.send({image: videoEl}); },
+            width: 640, height: 480
+        });
+        cameraFeed.start();
+
+        // --- 4. ANIMATION ---
+        const clock = new THREE.Clock();
+        function animate() {
+            requestAnimationFrame(animate);
+            const t = clock.getElapsedTime();
+            
+            // Interpolasi agar gerakan halus
+            currentMorphMode += (targetMorphMode - currentMorphMode) * 0.05;
+            pinchValue += (targetPinchValue - pinchValue) * 0.1;
+
+            material.uniforms.uTime.value = t;
+            material.uniforms.uPinch.value = pinchValue;
+            material.uniforms.uMorphMode.value = currentMorphMode;
+
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
